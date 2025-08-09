@@ -305,3 +305,115 @@
     (ok true)
   )
 )
+
+;; ADMINISTRATIVE FUNCTIONS
+
+(define-public (pause-contract)
+  ;; Emergency pause functionality for protocol protection
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
+    (var-set contract-paused true)
+    (ok true)
+  )
+)
+
+(define-public (resume-contract)
+  ;; Reactivates protocol operations after pause resolution
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
+    (var-set contract-paused false)
+    (ok true)
+  )
+)
+
+;; READ-ONLY FUNCTIONS
+
+(define-read-only (get-contract-owner)
+  ;; Returns the protocol owner address
+  (ok CONTRACT-OWNER)
+)
+
+(define-read-only (get-stx-pool)
+  ;; Returns the current total value locked in the protocol
+  (ok (var-get stx-pool))
+)
+
+(define-read-only (get-proposal-count)
+  ;; Returns the total number of governance proposals created
+  (ok (var-get proposal-count))
+)
+
+;; INTERNAL UTILITY FUNCTIONS
+
+(define-private (get-tier-info (stake-amount uint))
+  ;; Determines user tier level and associated reward multiplier based on stake amount
+  (if (>= stake-amount u10000000)
+    {
+      tier-level: u3,
+      reward-multiplier: u200,
+    } ;; Apex Tier
+    (if (>= stake-amount u5000000)
+      {
+        tier-level: u2,
+        reward-multiplier: u150,
+      } ;; Momentum Tier
+      {
+        tier-level: u1,
+        reward-multiplier: u100,
+      } ;; Velocity Tier
+    )
+  )
+)
+
+(define-private (calculate-lock-multiplier (lock-period uint))
+  ;; Computes time-lock bonus multiplier for commitment-based rewards
+  (if (>= lock-period u8640) ;; 2-month commitment
+    u150 ;; 1.5x multiplier
+    (if (>= lock-period u4320) ;; 1-month commitment
+      u125 ;; 1.25x multiplier
+      u100 ;; No lock bonus
+    )
+  )
+)
+
+(define-private (calculate-rewards
+    (user principal)
+    (blocks uint)
+  )
+  ;; Calculates accumulated rewards based on stake amount, tier, and time elapsed
+  (let (
+      (staking-position (unwrap! (map-get? StakingPositions user) u0))
+      (user-position (unwrap! (map-get? UserPositions user) u0))
+      (stake-amount (get amount staking-position))
+      (base-rate (var-get base-reward-rate))
+      (multiplier (get rewards-multiplier user-position))
+    )
+    ;; Compound calculation: base_stake * rate * multiplier * time_factor
+    (/ (* (* (* stake-amount base-rate) multiplier) blocks) u14400000)
+  )
+)
+
+(define-private (is-valid-description (desc (string-utf8 256)))
+  ;; Validates proposal description meets length requirements
+  (and
+    (>= (len desc) u10) ;; Minimum descriptive length
+    (<= (len desc) u256) ;; Maximum character limit
+  )
+)
+
+(define-private (is-valid-lock-period (lock-period uint))
+  ;; Validates lock period against supported commitment options
+  (or
+    (is-eq lock-period u0) ;; Liquid staking (no lock)
+    (is-eq lock-period u4320) ;; 1-month commitment
+    (is-eq lock-period u8640) ;; 2-month commitment
+  )
+)
+
+(define-private (is-valid-voting-period (period uint))
+  ;; Ensures voting period falls within acceptable governance timeframes
+  (and
+    (>= period u100) ;; Minimum deliberation time
+    (<= period u2880) ;; Maximum voting window (~1 day)
+  )
+)
