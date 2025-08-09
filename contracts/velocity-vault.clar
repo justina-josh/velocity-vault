@@ -197,3 +197,111 @@
     )
   )
 )
+
+(define-public (initiate-unstake (amount uint))
+  ;; Begins the withdrawal process with mandatory cooldown period for security
+  (let (
+      (staking-position (unwrap! (map-get? StakingPositions tx-sender) ERR-NO-STAKE))
+      (current-amount (get amount staking-position))
+    )
+    ;; Validate withdrawal request
+    (asserts! (>= current-amount amount) ERR-INSUFFICIENT-STX)
+    (asserts! (is-none (get cooldown-start staking-position)) ERR-COOLDOWN-ACTIVE)
+
+    ;; Activate cooldown mechanism
+    (map-set StakingPositions tx-sender
+      (merge staking-position { cooldown-start: (some stacks-block-height) })
+    )
+    (ok true)
+  )
+)
+
+(define-public (complete-unstake)
+  ;; Finalizes withdrawal after cooldown period completion
+  (let (
+      (staking-position (unwrap! (map-get? StakingPositions tx-sender) ERR-NO-STAKE))
+      (cooldown-start (unwrap! (get cooldown-start staking-position) ERR-NOT-AUTHORIZED))
+    )
+    ;; Verify cooldown period has elapsed
+    (asserts!
+      (>= (- stacks-block-height cooldown-start) (var-get cooldown-period))
+      ERR-COOLDOWN-ACTIVE
+    )
+
+    ;; Execute withdrawal transaction
+    (try! (as-contract (stx-transfer? (get amount staking-position) tx-sender tx-sender)))
+
+    ;; Clean up staking records
+    (map-delete StakingPositions tx-sender)
+    (ok true)
+  )
+)
+
+;; GOVERNANCE SYSTEM
+
+(define-public (create-proposal
+    (description (string-utf8 256))
+    (voting-period uint)
+  )
+  ;; Creates a new governance proposal for protocol parameter changes
+  (let (
+      (user-position (unwrap! (map-get? UserPositions tx-sender) ERR-NOT-AUTHORIZED))
+      (proposal-id (+ (var-get proposal-count) u1))
+    )
+    ;; Validate proposal creator eligibility
+    (asserts! (>= (get voting-power user-position) u1000000) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-description description) ERR-INVALID-PROTOCOL)
+    (asserts! (is-valid-voting-period voting-period) ERR-INVALID-PROTOCOL)
+
+    ;; Register new proposal
+    (map-set Proposals { proposal-id: proposal-id } {
+      creator: tx-sender,
+      description: description,
+      start-block: stacks-block-height,
+      end-block: (+ stacks-block-height voting-period),
+      executed: false,
+      votes-for: u0,
+      votes-against: u0,
+      minimum-votes: u1000000,
+    })
+
+    (var-set proposal-count proposal-id)
+    (ok proposal-id)
+  )
+)
+
+(define-public (vote-on-proposal
+    (proposal-id uint)
+    (vote-for bool)
+  )
+  ;; Casts a vote on an active governance proposal using stake-weighted voting power
+  (let (
+      (proposal (unwrap! (map-get? Proposals { proposal-id: proposal-id })
+        ERR-INVALID-PROTOCOL
+      ))
+      (user-position (unwrap! (map-get? UserPositions tx-sender) ERR-NOT-AUTHORIZED))
+      (voting-power (get voting-power user-position))
+      (max-proposal-id (var-get proposal-count))
+    )
+    ;; Validate voting conditions
+    (asserts! (< stacks-block-height (get end-block proposal)) ERR-NOT-AUTHORIZED)
+    (asserts! (and (> proposal-id u0) (<= proposal-id max-proposal-id))
+      ERR-INVALID-PROTOCOL
+    )
+
+    ;; Record vote with weighted power
+    (map-set Proposals { proposal-id: proposal-id }
+      (merge proposal {
+        votes-for: (if vote-for
+          (+ (get votes-for proposal) voting-power)
+          (get votes-for proposal)
+        ),
+        votes-against: (if vote-for
+          (get votes-against proposal)
+          (+ (get votes-against proposal) voting-power)
+        ),
+      })
+    )
+    (ok true)
+  )
+)
