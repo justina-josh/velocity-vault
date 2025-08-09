@@ -97,3 +97,103 @@
     accumulated-rewards: uint,
   }
 )
+
+(define-map TierLevels
+  uint
+  {
+    minimum-stake: uint,
+    reward-multiplier: uint,
+    features-enabled: (list 10 bool),
+  }
+)
+
+;; INITIALIZATION & CONFIGURATION
+
+(define-public (initialize-contract)
+  ;; Bootstraps the VelocityVault protocol with tier configurations and initial parameters
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-NOT-AUTHORIZED)
+
+    ;; Configure Velocity Tier (Entry Level)
+    (map-set TierLevels u1 {
+      minimum-stake: u1000000, ;; 1M uSTX threshold
+      reward-multiplier: u100, ;; 1.0x base multiplier
+      features-enabled: (list true false false false false false false false false false),
+    })
+
+    ;; Configure Momentum Tier (Enhanced Access)
+    (map-set TierLevels u2 {
+      minimum-stake: u5000000, ;; 5M uSTX threshold
+      reward-multiplier: u150, ;; 1.5x reward boost
+      features-enabled: (list true true true false false false false false false false),
+    })
+
+    ;; Configure Apex Tier (Maximum Benefits)
+    (map-set TierLevels u3 {
+      minimum-stake: u10000000, ;; 10M uSTX threshold
+      reward-multiplier: u200, ;; 2.0x maximum multiplier
+      features-enabled: (list true true true true true false false false false false),
+    })
+    (ok true)
+  )
+)
+
+;; CORE STAKING FUNCTIONS
+
+(define-public (stake-stx
+    (amount uint)
+    (lock-period uint)
+  )
+  ;; Deposits STX tokens with optional time-lock commitment for enhanced rewards
+  (let ((current-position (default-to {
+      total-collateral: u0,
+      total-debt: u0,
+      health-factor: u0,
+      last-updated: u0,
+      stx-staked: u0,
+      analytics-tokens: u0,
+      voting-power: u0,
+      tier-level: u0,
+      rewards-multiplier: u100,
+    }
+      (map-get? UserPositions tx-sender)
+    )))
+    ;; Validation checks
+    (asserts! (is-valid-lock-period lock-period) ERR-INVALID-PROTOCOL)
+    (asserts! (not (var-get contract-paused)) ERR-PAUSED)
+    (asserts! (>= amount (var-get minimum-stake)) ERR-BELOW-MINIMUM)
+
+    ;; Execute STX transfer to protocol vault
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+
+    ;; Calculate tier advancement and reward multipliers
+    (let (
+        (new-total-stake (+ (get stx-staked current-position) amount))
+        (tier-info (get-tier-info new-total-stake))
+        (lock-multiplier (calculate-lock-multiplier lock-period))
+      )
+      ;; Register new staking position
+      (map-set StakingPositions tx-sender {
+        amount: amount,
+        start-block: stacks-block-height,
+        last-claim: stacks-block-height,
+        lock-period: lock-period,
+        cooldown-start: none,
+        accumulated-rewards: u0,
+      })
+
+      ;; Update user profile with tier progression
+      (map-set UserPositions tx-sender
+        (merge current-position {
+          stx-staked: new-total-stake,
+          tier-level: (get tier-level tier-info),
+          rewards-multiplier: (* (get reward-multiplier tier-info) lock-multiplier),
+        })
+      )
+
+      ;; Update global protocol metrics
+      (var-set stx-pool (+ (var-get stx-pool) amount))
+      (ok true)
+    )
+  )
+)
